@@ -1,8 +1,7 @@
 package com.replaymodmcp.fabric;
 
 import com.replaymodmcp.bridge.ClientRuntime;
-import com.replaymodmcp.bridge.ReplayModBridge;
-import com.replaymodmcp.core.ReplayModMcpClient;
+import com.replaymodmcp.core.AddonBootstrap;
 import net.fabricmc.api.ClientModInitializer;
 
 import java.lang.reflect.InvocationHandler;
@@ -12,9 +11,7 @@ import java.lang.reflect.Proxy;
 public class ReplayModMcpFabric implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
-        String mc = System.getProperty("replaymodmcp.mcversion", "");
-        ReplayModBridge bridge = new ReplayModBridge("fabric", mc);
-        ReplayModMcpClient.start(bridge);
+        AddonBootstrap.start("fabric");
         registerTick("net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents", "END_CLIENT_TICK",
                 "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents$EndTick",
                 new Runnable() {
@@ -31,7 +28,6 @@ public class ReplayModMcpFabric implements ClientModInitializer {
                         ClientRuntime.onRenderFrame();
                     }
                 });
-        // Older Fabric API packages used on 1.14-1.15.
         registerTick("net.fabricmc.fabric.api.event.client.ClientTickCallback", "EVENT",
                 "net.fabricmc.fabric.api.event.client.ClientTickCallback",
                 new Runnable() {

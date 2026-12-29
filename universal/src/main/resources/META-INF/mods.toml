@@ -1,0 +1,26 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "replaymodmcp"
+version = "1.1.0"
+displayName = "ReplayMod MCP"
+authors = "CyanBukkit"
+description = '''Client MCP addon for ReplayMod. Forge 1.13.2 reads this file. Forge 1.7.10 through 1.12.2 reads mcmod.info. Fabric reads fabric.mod.json. Official ReplayMod 1.13.2 jar download returned 404, so this Forge 1.13.2 path is packaged but not verified against a ReplayMod binary.'''
+
+[[dependencies.replaymodmcp]]
+modId = "minecraft"
+mandatory = true
+type = "required"
+versionRange = "[1.13,)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.replaymodmcp]]
+modId = "forge"
+mandatory = false
+type = "optional"
+versionRange = "[0,)"
+ordering = "NONE"
+side = "BOTH"

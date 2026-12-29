@@ -1,5 +1,5 @@
 # 支持表
 
-完整中文支持表见仓库根目录 `README.md`。构建产物在 `dist/`。
+完整中文支持表见仓库根目录 `README.md`。构建产物是 `dist/replaymod-mcp.jar`。
 
-共用 ReplayMod 下载包的 Minecraft 小版本各自对应一份插件 jar，因为加载器元数据需要声明具体游戏版本。
+把这一个 jar 放进实例的 `mods`，和对应版本的 ReplayMod 放在一起。Forge 与 Fabric 使用同一个文件。

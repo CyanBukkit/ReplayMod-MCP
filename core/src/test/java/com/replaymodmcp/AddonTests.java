@@ -1,5 +1,7 @@
 package com.replaymodmcp;
 
+import com.replaymodmcp.detect.ForgeEra;
+import com.replaymodmcp.detect.VersionDiscovery;
 import com.replaymodmcp.image.Direction;
 import com.replaymodmcp.image.PanoramaComposer;
 import com.replaymodmcp.image.PngWriter;
@@ -38,6 +40,8 @@ public final class AddonTests {
         testPanoramaLayout();
         testToolSchemas();
         testMcpProtocolAndHttp();
+        testVersionDiscovery();
+        testForgeEra();
         System.out.println("passed=" + passed + " failed=" + failed);
         if (failed > 0) {
             System.exit(1);
@@ -140,6 +144,44 @@ public final class AddonTests {
         } finally {
             server.stop();
         }
+    }
+
+    private static void testVersionDiscovery() {
+        check("ver-plain", "1.12.2".equals(VersionDiscovery.minecraftVersion("1.12.2")));
+        check("ver-26", "26.3".equals(VersionDiscovery.minecraftVersion("26.3")));
+        check("ver-plus", "1.21.11".equals(VersionDiscovery.minecraftVersion("1.21.11+build.1")));
+        check("ver-json-name", "1.7.10".equals(VersionDiscovery.fromVersionJson("{\"id\":\"1.7.10\",\"name\":\"1.7.10\"}")));
+        check("ver-json-id", "1.14.2".equals(VersionDiscovery.fromVersionJson("{\"id\":\"1.14.2\"}")));
+        check("ver-dir", "1.21.11".equals(VersionDiscovery.fromGameDirectoryName("1.21.11-Fabric_0.19.3")));
+        check("ver-dir-reject", VersionDiscovery.fromGameDirectoryName("fabric-instance") == null);
+        check("ver-1710", "1.7.10".equals(VersionDiscovery.minecraftVersion("1.7.10")));
+        check("ver-1143", "1.14.3".equals(VersionDiscovery.first("", "1.14.3")));
+    }
+
+    private static void testForgeEra() {
+        check("era-1710", ForgeEra.detect(probe(true, false, false)) == ForgeEra.Kind.FML7);
+        check("era-legacy", ForgeEra.detect(probe(false, true, false)) == ForgeEra.Kind.LEGACY);
+        check("era-modern", ForgeEra.detect(probe(false, false, true)) == ForgeEra.Kind.MODERN);
+        check("era-modern-wins", ForgeEra.detect(probe(true, true, true)) == ForgeEra.Kind.MODERN);
+        check("era-absent", ForgeEra.detect(probe(false, false, false)) == ForgeEra.Kind.ABSENT);
+    }
+
+    private static ForgeEra.Probe probe(final boolean fml7, final boolean legacy, final boolean modern) {
+        return new ForgeEra.Probe() {
+            @Override
+            public boolean hasClass(String binaryName) {
+                if (ForgeEra.FML7_LOADER.equals(binaryName)) {
+                    return fml7;
+                }
+                if (ForgeEra.LEGACY_LOADER.equals(binaryName)) {
+                    return legacy;
+                }
+                if (ForgeEra.MODERN_LOADER.equals(binaryName)) {
+                    return modern;
+                }
+                return false;
+            }
+        };
     }
 
     private static RgbImage solid(int size, int rgb) {

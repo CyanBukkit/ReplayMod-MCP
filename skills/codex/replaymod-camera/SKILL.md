@@ -8,7 +8,7 @@
 
 ## 连接
 
-1. 确认游戏已加载对应版本的 ReplayMod 和 `replaymod-mcp-<版本>-<加载器>.jar`。
+1. 确认游戏已加载对应版本的 ReplayMod，并且 `mods` 里有同一个 `replaymod-mcp.jar`。
 2. MCP 地址默认是 `http://127.0.0.1:18765/mcp`。也可用 stdio 代理：`java -jar replaymod-mcp-stdio.jar`。
 3. 先调用 `replay_status`。只有 `replay_open=true` 时才继续。
 
