@@ -22,7 +22,7 @@ import net.minecraftforge.fml.common.event.FMLInitializationEvent;
         value = "replaymodmcp",
         modid = "replaymodmcp",
         name = "ReplayMod MCP",
-        version = "1.2.0",
+        version = "1.3.0",
         clientSideOnly = true,
         acceptableRemoteVersions = "*",
         acceptedMinecraftVersions = "[1.8,)"

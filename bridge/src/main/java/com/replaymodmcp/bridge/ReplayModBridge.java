@@ -4,10 +4,17 @@ import com.replaymodmcp.image.Direction;
 import com.replaymodmcp.image.PanoramaComposer;
 import com.replaymodmcp.image.PngWriter;
 import com.replaymodmcp.image.RgbImage;
+import com.replaymodmcp.image.StoryboardComposer;
 import com.replaymodmcp.model.CameraKeyframe;
 import com.replaymodmcp.model.CameraPose;
 import com.replaymodmcp.model.KeyframeValidator;
+import com.replaymodmcp.model.PlaybackStatus;
+import com.replaymodmcp.model.RenderRequest;
+import com.replaymodmcp.model.RenderStatus;
 import com.replaymodmcp.model.ReplayStatus;
+import com.replaymodmcp.model.StoryboardPlan;
+import com.replaymodmcp.model.StoryboardRequest;
+import com.replaymodmcp.model.TimeKeyframe;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -29,6 +36,10 @@ public final class ReplayModBridge implements GameBridge {
     private final MinecraftAccess minecraft;
     private final FovSidecar fovSidecar;
     private volatile int mcpPort = 18765;
+    private Object pathPlayer;
+    private Object activeRenderer;
+    private final RenderStatus renderStatus = new RenderStatus();
+    private volatile boolean renderRunning;
 
     public ReplayModBridge(String loader, String minecraftHint) {
         this.loader = loader == null ? "" : loader;
@@ -216,7 +227,12 @@ public final class ReplayModBridge implements GameBridge {
     }
 
     @Override
-    public void applyCameraPath(final List<CameraKeyframe> keyframes) throws Exception {
+    public void applyCameraPath(List<CameraKeyframe> keyframes) throws Exception {
+        applyCameraPath(keyframes, null, true);
+    }
+
+    @Override
+    public void applyCameraPath(final List<CameraKeyframe> keyframes, final List<TimeKeyframe> timeKeyframes, final boolean writeTimeKeyframes) throws Exception {
         ClientRuntime.call(new Callable<Void>() {
             @Override
             public Void call() throws Exception {
@@ -241,6 +257,32 @@ public final class ReplayModBridge implements GameBridge {
                             Integer.valueOf(-1));
                     fovSidecar.put(keyframe.timeMs, keyframe.fov);
                 }
+                if (writeTimeKeyframes) {
+                    List<TimeKeyframe> existingTimes = listTimeOnClient();
+                    for (TimeKeyframe keyframe : existingTimes) {
+                        invoke(timeline, "removeTimeKeyframe", Long.valueOf(keyframe.timeMs));
+                    }
+                    List<TimeKeyframe> toWrite = timeKeyframes;
+                    if (toWrite == null || toWrite.isEmpty()) {
+                        toWrite = new ArrayList<TimeKeyframe>();
+                        for (CameraKeyframe keyframe : keyframes) {
+                            int timestamp = keyframe.timestampMs == null ? (int) keyframe.timeMs : keyframe.timestampMs.intValue();
+                            toWrite.add(new TimeKeyframe(keyframe.timeMs, timestamp));
+                        }
+                    }
+                    int lastTimestamp = Integer.MIN_VALUE;
+                    for (TimeKeyframe keyframe : toWrite) {
+                        validateTimeKeyframe(keyframe);
+                        if (keyframe.timestampMs < lastTimestamp) {
+                            throw new BridgeException("Time keyframe timestamps must not go backwards.");
+                        }
+                        lastTimestamp = keyframe.timestampMs;
+                        invoke(timeline, "addTimeKeyframe", Long.valueOf(keyframe.timeMs), Integer.valueOf(keyframe.timestampMs));
+                    }
+                    for (TimeKeyframe keyframe : toWrite) {
+                        requireTimeWritten(keyframe.timeMs);
+                    }
+                }
                 refreshPathingUi();
                 for (CameraKeyframe keyframe : keyframes) {
                     requireWritten(keyframe.timeMs);
@@ -248,6 +290,331 @@ public final class ReplayModBridge implements GameBridge {
                 return null;
             }
         }, 20000L);
+    }
+
+    @Override
+    public List<TimeKeyframe> listTimeKeyframes() throws Exception {
+        return ClientRuntime.call(new Callable<List<TimeKeyframe>>() {
+            @Override
+            public List<TimeKeyframe> call() throws Exception {
+                return listTimeOnClient();
+            }
+        }, 10000L);
+    }
+
+    @Override
+    public void addTimeKeyframe(final TimeKeyframe keyframe) throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                validateTimeKeyframe(keyframe);
+                Object timeline = requireTimeline();
+                if (Boolean.TRUE.equals(invoke(timeline, "isTimeKeyframe", Long.valueOf(keyframe.timeMs)))) {
+                    throw new BridgeException("A time keyframe already exists at time_ms " + keyframe.timeMs);
+                }
+                invoke(timeline, "addTimeKeyframe", Long.valueOf(keyframe.timeMs), Integer.valueOf(keyframe.timestampMs));
+                refreshPathingUi();
+                requireTimeWritten(keyframe.timeMs);
+                return null;
+            }
+        }, 10000L);
+    }
+
+    @Override
+    public void updateTimeKeyframe(final TimeKeyframe keyframe) throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                validateTimeKeyframe(keyframe);
+                Object timeline = requireTimeline();
+                if (!Boolean.TRUE.equals(invoke(timeline, "isTimeKeyframe", Long.valueOf(keyframe.timeMs)))) {
+                    throw new BridgeException("No time keyframe at time_ms " + keyframe.timeMs);
+                }
+                Object change = invoke(timeline, "updateTimeKeyframe", Long.valueOf(keyframe.timeMs), Integer.valueOf(keyframe.timestampMs));
+                Object rawTimeline = invoke(timeline, "getTimeline");
+                if (change != null && rawTimeline != null) {
+                    invoke(rawTimeline, "pushChange", change);
+                }
+                refreshPathingUi();
+                requireTimeWritten(keyframe.timeMs);
+                return null;
+            }
+        }, 10000L);
+    }
+
+    @Override
+    public void removeTimeKeyframe(final long timeMs) throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                Object timeline = requireTimeline();
+                if (!Boolean.TRUE.equals(invoke(timeline, "isTimeKeyframe", Long.valueOf(timeMs)))) {
+                    throw new BridgeException("No time keyframe at time_ms " + timeMs);
+                }
+                invoke(timeline, "removeTimeKeyframe", Long.valueOf(timeMs));
+                refreshPathingUi();
+                return null;
+            }
+        }, 10000L);
+    }
+
+    @Override
+    public void setReplayPaused(final boolean paused) throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                Object sender = invoke(requireHandler(), "getReplaySender");
+                Reflect.invoke(sender, new String[] {"setReplaySpeed"}, Double.valueOf(paused ? 0d : 1d));
+                return null;
+            }
+        }, 8000L);
+    }
+
+    @Override
+    public PlaybackStatus playPath(final Long fromMs) throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                stopPathOnClient();
+                Object timeline = requireTimeline();
+                List<CameraKeyframe> positions = listOnClient();
+                List<TimeKeyframe> times = listTimeOnClient();
+                int positionCount = 0;
+                for (CameraKeyframe keyframe : positions) {
+                    if (!keyframe.spectator) {
+                        positionCount++;
+                    }
+                }
+                if (positionCount < 2 || times.size() < 2) {
+                    throw new BridgeException("Path playback needs at least two position keyframes and two time keyframes.");
+                }
+                int last = Integer.MIN_VALUE;
+                for (TimeKeyframe keyframe : times) {
+                    if (keyframe.timestampMs < last) {
+                        throw new BridgeException("Time keyframe timestamps must not go backwards.");
+                    }
+                    last = keyframe.timestampMs;
+                }
+                Object cloned = cloneTimeline(timeline);
+                Object timePath = invoke(newTimeline(cloned), "getTimePath");
+                Reflect.invokeOptional(timePath, new String[] {"setActive"}, Boolean.TRUE);
+                Object handler = requireHandler();
+                Class<?> playerType = Class.forName("com.replaymod.pathing.player.RealtimeTimelinePlayer", true, loader());
+                Class<?> handlerType = Class.forName("com.replaymod.replay.ReplayHandler", true, loader());
+                Class<?> timelineType = Class.forName("com.replaymod.replaystudio.pathing.path.Timeline", true, loader());
+                pathPlayer = playerType.getConstructor(handlerType).newInstance(handler);
+                long start = fromMs == null ? 0L : fromMs.longValue();
+                java.lang.reflect.Method startMethod = pathPlayer.getClass().getMethod("start", timelineType, Long.TYPE);
+                startMethod.invoke(pathPlayer, cloned, Long.valueOf(start));
+                return null;
+            }
+        }, 15000L);
+        return playbackStatus();
+    }
+
+    @Override
+    public PlaybackStatus stopPath() throws Exception {
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                stopPathOnClient();
+                return null;
+            }
+        }, 8000L);
+        return playbackStatus();
+    }
+
+    @Override
+    public PlaybackStatus playbackStatus() throws Exception {
+        return ClientRuntime.call(new Callable<PlaybackStatus>() {
+            @Override
+            public PlaybackStatus call() {
+                PlaybackStatus status = new PlaybackStatus();
+                status.playing = pathPlayer != null && Boolean.TRUE.equals(Reflect.invokeOptional(pathPlayer, new String[] {"isActive"}));
+                Object passed = pathPlayer == null ? null : Reflect.invokeOptional(pathPlayer, new String[] {"getTimePassed"});
+                status.pathTimeMs = passed instanceof Number ? ((Number) passed).longValue() : 0L;
+                status.replayTimestampMs = currentTimeMs();
+                status.paused = paused();
+                status.message = status.playing ? "Path playback is running." : "Path playback is stopped.";
+                return status;
+            }
+        }, 8000L);
+    }
+
+    @Override
+    public CaptureResult previewKeyframes(final StoryboardRequest request) throws Exception {
+        stopPath();
+        final CameraPose original = getCamera();
+        final int originalTime = status().currentTimeMs;
+        final boolean originalPaused = status().paused;
+        setReplayPaused(true);
+        List<StoryboardPlan.Frame> frames = StoryboardPlan.select(listKeyframes(), listTimeKeyframes(), request);
+        List<StoryboardComposer.Tile> tiles = new ArrayList<StoryboardComposer.Tile>();
+        try {
+            for (StoryboardPlan.Frame frame : frames) {
+                seekTimeline(frame.timestampMs);
+                final CameraPose pose = new CameraPose(frame.pose.x, frame.pose.y, frame.pose.z,
+                        frame.pose.yaw, frame.pose.pitch, frame.pose.roll,
+                        frame.pose.fov == null ? original.fov : frame.pose.fov.floatValue());
+                setCamera(pose, null);
+                waitForRender();
+                final int tileWidth = request.tileWidth;
+                final int tileHeight = request.tileHeight;
+                RgbImage view = ClientRuntime.call(new Callable<RgbImage>() {
+                    @Override
+                    public RgbImage call() {
+                        return minecraft.captureFramebuffer().scale(tileWidth, tileHeight);
+                    }
+                }, 10000L);
+                StoryboardComposer.Tile tile = new StoryboardComposer.Tile();
+                tile.frame = frame;
+                tile.view = view;
+                tiles.add(tile);
+            }
+        } finally {
+            try {
+                seekTimeline(originalTime);
+                setCamera(original, null);
+                setReplayPaused(originalPaused);
+            } catch (Exception ignored) {
+            }
+        }
+        RgbImage sheet = StoryboardComposer.compose(tiles, request.tileWidth, request.tileHeight);
+        byte[] png = PngWriter.toPng(sheet);
+        File dir = new File(minecraft.gameDir(), "replaymod-mcp/captures");
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS").format(new Date());
+        File file = new File(dir, "storyboard-" + stamp + ".png");
+        PngWriter.write(sheet, file);
+        return new CaptureResult(png, file.getAbsolutePath(), sheet.width, sheet.height, originalTime, original,
+                "storyboard tiles=" + tiles.size());
+    }
+
+    @Override
+    public RenderStatus startRender(final RenderRequest request) throws Exception {
+        List<String> errors = request.validate();
+        if (!errors.isEmpty()) {
+            throw new BridgeException(join(errors));
+        }
+        if (renderRunning) {
+            throw new BridgeException("A render is already running.");
+        }
+        ClientRuntime.call(new Callable<Void>() {
+            @Override
+            public Void call() throws Exception {
+                stopPathOnClient();
+                Object spTimeline = requireTimeline();
+                List<TimeKeyframe> times = listTimeOnClient();
+                int positions = 0;
+                for (CameraKeyframe keyframe : listOnClient()) {
+                    if (!keyframe.spectator) {
+                        positions++;
+                    }
+                }
+                if (positions < 2 || times.size() < 2) {
+                    throw new BridgeException("Rendering needs at least two position keyframes and two time keyframes.");
+                }
+                Object cloned = cloneTimeline(spTimeline);
+                Object settings = createRenderSettings(request);
+                Object handler = requireHandler();
+                Class<?> rendererType = Class.forName("com.replaymod.render.rendering.VideoRenderer", true, loader());
+                try {
+                    Class<?> settingsType = Class.forName("com.replaymod.render.RenderSettings", true, loader());
+                    Class<?> handlerType = Class.forName("com.replaymod.replay.ReplayHandler", true, loader());
+                    Class<?> timelineType = Class.forName("com.replaymod.replaystudio.pathing.path.Timeline", true, loader());
+                    activeRenderer = rendererType.getConstructor(settingsType, handlerType, timelineType)
+                            .newInstance(settings, handler, cloned);
+                } catch (Throwable t) {
+                    throw new BridgeException(renderFailureMessage(t), t);
+                }
+                Object output = Reflect.invokeOptional(settings, new String[] {"getOutputFile"});
+                renderStatus.state = "rendering";
+                renderStatus.framesDone = 0;
+                renderStatus.totalFrames = 0;
+                renderStatus.percent = 0;
+                renderStatus.error = "";
+                renderStatus.outputPath = output instanceof File ? ((File) output).getAbsolutePath() : "";
+                renderStatus.width = request.width;
+                renderStatus.height = request.height;
+                renderStatus.fps = request.fps;
+                renderStatus.bitrate = request.bitrate;
+                renderRunning = true;
+                return null;
+            }
+        }, 20000L);
+        ClientRuntime.runLater(new Runnable() {
+            @Override
+            public void run() {
+                Object renderer = activeRenderer;
+                try {
+                    if (renderer == null) {
+                        throw new BridgeException("Video renderer was not created.");
+                    }
+                    Object finished = invoke(renderer, "renderVideo");
+                    refreshRenderProgress();
+                    if (Boolean.FALSE.equals(finished) || Boolean.TRUE.equals(Reflect.invokeOptional(renderer, new String[] {"hasFailed"}))) {
+                        renderStatus.state = "failed";
+                        if (renderStatus.error.length() == 0) {
+                            renderStatus.error = "ReplayMod render did not finish.";
+                        }
+                    } else {
+                        renderStatus.state = "finished";
+                        renderStatus.percent = 100;
+                    }
+                } catch (Throwable t) {
+                    renderStatus.state = "failed";
+                    renderStatus.error = renderFailureMessage(t);
+                } finally {
+                    renderRunning = false;
+                }
+            }
+        });
+        return renderStatus();
+    }
+
+    @Override
+    public RenderStatus renderStatus() {
+        refreshRenderProgress();
+        RenderStatus copy = new RenderStatus();
+        copy.state = renderStatus.state;
+        copy.framesDone = renderStatus.framesDone;
+        copy.totalFrames = renderStatus.totalFrames;
+        copy.percent = renderStatus.percent;
+        copy.outputPath = renderStatus.outputPath;
+        copy.error = renderStatus.error;
+        copy.width = renderStatus.width;
+        copy.height = renderStatus.height;
+        copy.fps = renderStatus.fps;
+        copy.bitrate = renderStatus.bitrate;
+        return copy;
+    }
+
+    @Override
+    public RenderStatus cancelRender() throws Exception {
+        Object renderer = activeRenderer;
+        if (renderer != null && renderRunning) {
+            Reflect.invokeOptional(renderer, new String[] {"cancel"});
+            renderStatus.state = "failed";
+            renderStatus.error = "Render cancelled.";
+        }
+        return renderStatus();
+    }
+
+    private void refreshRenderProgress() {
+        Object renderer = activeRenderer;
+        if (renderer == null) {
+            return;
+        }
+        Object done = Reflect.invokeOptional(renderer, new String[] {"getFramesDone"});
+        Object total = Reflect.invokeOptional(renderer, new String[] {"getTotalFrames"});
+        if (done instanceof Number) {
+            renderStatus.framesDone = ((Number) done).intValue();
+        }
+        if (total instanceof Number) {
+            renderStatus.totalFrames = ((Number) total).intValue();
+        }
+        if (renderStatus.totalFrames > 0) {
+            renderStatus.percent = renderStatus.framesDone * 100.0 / renderStatus.totalFrames;
+        }
     }
 
     private ReplayStatus statusOnClient() {
@@ -384,9 +751,18 @@ public final class ReplayModBridge implements GameBridge {
         if (timeMs < 0 || (duration > 0 && timeMs > duration)) {
             throw new BridgeException("time_ms " + timeMs + " is outside replay duration " + duration);
         }
+        pauseSender(handler);
         ensureJumpable(handler);
         invoke(handler, "doJump", Integer.valueOf((int) timeMs), Boolean.TRUE);
+        pauseSender(handler);
         invoke(handler, "spectateCamera");
+    }
+
+    private void pauseSender(Object handler) {
+        Object sender = invoke(handler, "getReplaySender");
+        if (sender != null) {
+            Reflect.invokeOptional(sender, new String[] {"setReplaySpeed"}, Double.valueOf(0d));
+        }
     }
 
     private void ensureJumpable(Object handler) throws BridgeException {
@@ -415,6 +791,16 @@ public final class ReplayModBridge implements GameBridge {
                 }
             }, 2000L).intValue();
             if (com.replaymodmcp.model.SeekCheck.reached(timeMs, actual)) {
+                ClientRuntime.call(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        Object handler = replayHandler();
+                        if (handler != null) {
+                            pauseSender(handler);
+                        }
+                        return null;
+                    }
+                }, 2000L);
                 return;
             }
             Thread.sleep(20L);
@@ -422,6 +808,195 @@ public final class ReplayModBridge implements GameBridge {
         if (!com.replaymodmcp.model.SeekCheck.reached(timeMs, actual)) {
             throw new BridgeException(com.replaymodmcp.model.SeekCheck.mismatchMessage(timeMs, actual));
         }
+    }
+
+    private List<TimeKeyframe> listTimeOnClient() throws Exception {
+        Object timeline = requireTimeline();
+        Object path = invoke(timeline, "getTimePath");
+        Collection<?> keyframes = (Collection<?>) invoke(path, "getKeyframes");
+        Class<?> props = Class.forName("com.replaymod.pathing.properties.TimestampProperty", true, loader());
+        Object timestampProp = Reflect.getStaticField(props, "PROPERTY");
+        List<TimeKeyframe> result = new ArrayList<TimeKeyframe>();
+        for (Object keyframe : keyframes) {
+            TimeKeyframe item = new TimeKeyframe();
+            item.timeMs = ((Number) invoke(keyframe, "getTime")).longValue();
+            Object timestamp = unwrapOptional(invoke(keyframe, "getValue", timestampProp));
+            item.timestampMs = timestamp instanceof Number ? ((Number) timestamp).intValue() : 0;
+            result.add(item);
+        }
+        return result;
+    }
+
+    private void validateTimeKeyframe(TimeKeyframe keyframe) throws BridgeException {
+        if (keyframe == null) {
+            throw new BridgeException("time keyframe is required");
+        }
+        if (keyframe.timeMs < 0) {
+            throw new BridgeException("time_ms must be >= 0");
+        }
+        if (keyframe.timestampMs < 0) {
+            throw new BridgeException("timestamp_ms must be >= 0");
+        }
+        int duration = durationMs();
+        if (duration > 0 && keyframe.timestampMs > duration) {
+            throw new BridgeException("timestamp_ms " + keyframe.timestampMs + " is past replay duration " + duration);
+        }
+    }
+
+    private void requireTimeWritten(long timeMs) throws Exception {
+        for (TimeKeyframe keyframe : listTimeOnClient()) {
+            if (keyframe.timeMs == timeMs) {
+                return;
+            }
+        }
+        throw new BridgeException("Time keyframe at time_ms " + timeMs + " was not stored on the ReplayMod time timeline.");
+    }
+
+    private void stopPathOnClient() {
+        if (pathPlayer == null) {
+            return;
+        }
+        Object active = Reflect.invokeOptional(pathPlayer, new String[] {"isActive"});
+        if (Boolean.TRUE.equals(active)) {
+            Object future = Reflect.invokeOptional(pathPlayer, new String[] {"getFuture"});
+            if (future != null) {
+                Reflect.invokeOptional(future, new String[] {"cancel"}, Boolean.FALSE);
+            }
+            Reflect.invokeOptional(pathPlayer, new String[] {"onTick"});
+        }
+        Reflect.invokeOptional(pathPlayer, new String[] {"unregister"});
+        pathPlayer = null;
+        Object handler = replayHandler();
+        if (handler != null) {
+            pauseSender(handler);
+        }
+    }
+
+    private Object cloneTimeline(Object spTimeline) throws Exception {
+        Class<?> serializationType = Class.forName("com.replaymod.replaystudio.pathing.serialize.TimelineSerialization", true, loader());
+        Object serialization = serializationType.getConstructor(
+                Class.forName("com.replaymod.replaystudio.pathing.PathingRegistry", true, loader()),
+                Class.forName("com.replaymod.replaystudio.replay.ReplayFile", true, loader())
+        ).newInstance(spTimeline, null);
+        Map<String, Object> source = new java.util.LinkedHashMap<String, Object>();
+        source.put("", invoke(spTimeline, "getTimeline"));
+        String json = String.valueOf(invoke(serialization, "serialize", source));
+        Object loaded = invoke(serialization, "deserialize", json);
+        Object timeline = loaded instanceof Map ? ((Map<?, ?>) loaded).get("") : null;
+        if (timeline == null) {
+            throw new BridgeException("Could not clone the ReplayMod timeline for playback or rendering.");
+        }
+        Object paths = invoke(timeline, "getPaths");
+        if (paths instanceof Collection) {
+            for (Object path : (Collection<?>) paths) {
+                Reflect.invokeOptional(path, new String[] {"updateAll"});
+            }
+        }
+        return timeline;
+    }
+
+    private Object newTimeline(Object timeline) throws Exception {
+        Class<?> type = Class.forName("com.replaymod.simplepathing.SPTimeline", true, loader());
+        Class<?> timelineType = Class.forName("com.replaymod.replaystudio.pathing.path.Timeline", true, loader());
+        return type.getConstructor(timelineType).newInstance(timeline);
+    }
+
+    private Object createRenderSettings(RenderRequest request) throws Exception {
+        Class<?> renderMod = Class.forName("com.replaymod.render.ReplayModRender", true, loader());
+        Object instance = Reflect.getStaticField(renderMod, "instance");
+        if (instance == null) {
+            throw new BridgeException("ReplayMod render module is not available.");
+        }
+        Object folderObj = invoke(instance, "getVideoFolder");
+        if (!(folderObj instanceof File)) {
+            throw new BridgeException("ReplayMod video folder is not available.");
+        }
+        File folder = (File) folderObj;
+        String filename = request.outputFilename == null || request.outputFilename.length() == 0
+                ? "replaymod-mcp-" + new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date()) + ".mp4"
+                : request.outputFilename;
+        if (!filename.toLowerCase().endsWith(".mp4")) {
+            filename = filename + ".mp4";
+        }
+        File output = new File(folder, filename);
+        Class<?> settingsType = Class.forName("com.replaymod.render.RenderSettings", true, loader());
+        Object method = enumValue(settingsType, "RenderMethod", "DEFAULT");
+        Object preset = enumValue(settingsType, "EncodingPreset", "MP4_CUSTOM");
+        Object antiAlias = enumValue(settingsType, "AntiAliasing", "NONE");
+        String exportArgs = String.valueOf(invoke(preset, "getValue"));
+        java.lang.reflect.Constructor<?> chosen = null;
+        for (java.lang.reflect.Constructor<?> constructor : settingsType.getConstructors()) {
+            int arity = constructor.getParameterTypes().length;
+            if (arity >= 19 && (chosen == null || arity > chosen.getParameterTypes().length)) {
+                chosen = constructor;
+            }
+        }
+        if (chosen == null) {
+            throw new BridgeException("This ReplayMod version has no usable RenderSettings constructor.");
+        }
+        Class<?>[] types = chosen.getParameterTypes();
+        Object[] args = new Object[types.length];
+        int ints = 0;
+        int bools = 0;
+        int strings = 0;
+        for (int i = 0; i < types.length; i++) {
+            Class<?> type = types[i];
+            if (type.getName().endsWith("RenderMethod")) {
+                args[i] = method;
+            } else if (type.getName().endsWith("EncodingPreset")) {
+                args[i] = preset;
+            } else if (type.getName().endsWith("AntiAliasing")) {
+                args[i] = antiAlias;
+            } else if (type == Integer.TYPE) {
+                ints++;
+                if (ints == 1) {
+                    args[i] = Integer.valueOf(request.width);
+                } else if (ints == 2) {
+                    args[i] = Integer.valueOf(request.height);
+                } else if (ints == 3) {
+                    args[i] = Integer.valueOf(request.fps);
+                } else if (ints == 4) {
+                    args[i] = Integer.valueOf(request.bitrate);
+                } else if (ints == 5) {
+                    args[i] = Integer.valueOf(360);
+                } else {
+                    args[i] = Integer.valueOf(180);
+                }
+            } else if (File.class.isAssignableFrom(type)) {
+                args[i] = output;
+            } else if (type == Boolean.TYPE) {
+                bools++;
+                args[i] = Boolean.valueOf(bools == 1);
+            } else if (type == String.class) {
+                strings++;
+                args[i] = strings == 1 ? "" : exportArgs;
+            } else {
+                args[i] = null;
+            }
+        }
+        return chosen.newInstance(args);
+    }
+
+    private Object enumValue(Class<?> owner, String nested, String name) throws Exception {
+        Class<?> type = Class.forName(owner.getName() + "$" + nested, true, loader());
+        return Enum.valueOf(type.asSubclass(Enum.class), name);
+    }
+
+    private static String renderFailureMessage(Throwable error) {
+        Throwable current = error;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        String name = current.getClass().getName();
+        String message = current.getMessage() == null ? current.toString() : current.getMessage();
+        if (name.contains("NoFFmpeg") || message.toLowerCase().contains("ffmpeg")) {
+            return "ReplayMod could not start FFmpeg: " + message;
+        }
+        return "ReplayMod render failed: " + message;
+    }
+
+    private ClassLoader loader() {
+        return ReplayModBridge.class.getClassLoader();
     }
 
     private void requireWritten(long timeMs) throws Exception {

@@ -9,6 +9,23 @@ REQUIRED = [
     ("com.replaymod.simplepathing.SPTimeline", "updatePositionKeyframe"),
     ("com.replaymod.simplepathing.SPTimeline", "removePositionKeyframe"),
     ("com.replaymod.simplepathing.SPTimeline", "getPositionPath"),
+    ("com.replaymod.simplepathing.SPTimeline", "addTimeKeyframe"),
+    ("com.replaymod.simplepathing.SPTimeline", "updateTimeKeyframe"),
+    ("com.replaymod.simplepathing.SPTimeline", "removeTimeKeyframe"),
+    ("com.replaymod.simplepathing.SPTimeline", "getTimePath"),
+    ("com.replaymod.simplepathing.SPTimeline", "isTimeKeyframe"),
+    ("com.replaymod.pathing.properties.TimestampProperty", "PROPERTY"),
+    ("com.replaymod.pathing.player.RealtimeTimelinePlayer", "start"),
+    ("com.replaymod.pathing.player.AbstractTimelinePlayer", "isActive"),
+    ("com.replaymod.pathing.player.AbstractTimelinePlayer", "getFuture"),
+    ("com.replaymod.render.rendering.VideoRenderer", "renderVideo"),
+    ("com.replaymod.render.rendering.VideoRenderer", "getFramesDone"),
+    ("com.replaymod.render.rendering.VideoRenderer", "getTotalFrames"),
+    ("com.replaymod.render.rendering.VideoRenderer", "cancel"),
+    ("com.replaymod.render.RenderSettings", "getOutputFile"),
+    ("com.replaymod.render.ReplayModRender", "getVideoFolder"),
+    ("com.replaymod.replay.ReplaySender", "setReplaySpeed"),
+    ("com.replaymod.replaystudio.pathing.serialize.TimelineSerialization", "serialize"),
     ("com.replaymod.simplepathing.ReplayModSimplePathing", "getCurrentTimeline"),
     ("com.replaymod.replay.ReplayHandler", "getCameraEntity"),
     ("com.replaymod.replay.ReplayHandler", "doJump"),
@@ -34,7 +51,13 @@ for name in sorted(os.listdir(jar_dir)):
     checked += 1
     print("checking", name)
     for cls, member in REQUIRED:
-        out = subprocess.check_output(["javap", "-classpath", path, "-public", cls], stderr=subprocess.STDOUT, text=True)
+        try:
+            out = subprocess.check_output(["javap", "-classpath", path, "-public", cls], stderr=subprocess.STDOUT, text=True)
+        except subprocess.CalledProcessError as error:
+            print("  MISSING class", cls, "for", member)
+            print(error.output)
+            failed += 1
+            continue
         if member not in out:
             print("  MISSING", cls, member)
             failed += 1

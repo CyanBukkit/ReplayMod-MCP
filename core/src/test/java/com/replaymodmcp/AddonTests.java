@@ -7,6 +7,11 @@ import com.replaymodmcp.image.Direction;
 import com.replaymodmcp.image.PanoramaComposer;
 import com.replaymodmcp.image.PngWriter;
 import com.replaymodmcp.image.RgbImage;
+import com.replaymodmcp.image.StoryboardComposer;
+import com.replaymodmcp.model.RenderRequest;
+import com.replaymodmcp.model.StoryboardPlan;
+import com.replaymodmcp.model.StoryboardRequest;
+import com.replaymodmcp.model.TimeKeyframe;
 import com.replaymodmcp.json.Json;
 import com.replaymodmcp.mcp.McpHttpServer;
 import com.replaymodmcp.mcp.McpProtocol;
@@ -48,6 +53,9 @@ public final class AddonTests {
         testSeekResultChecking();
         testKeyframeWrites();
         testLockSafeScheduling();
+        testTimeKeyframesAndPlayback();
+        testRenderTools();
+        testStoryboard();
         System.out.println("passed=" + passed + " failed=" + failed);
         if (failed > 0) {
             System.exit(1);
@@ -109,11 +117,14 @@ public final class AddonTests {
 
     private static void testToolSchemas() {
         List<Object> tools = ToolSchemas.list();
-        check("tool-count", tools.size() == 9);
+        check("tool-count", tools.size() == 21);
         String json = Json.stringify(tools);
         String[] names = new String[] {
                 "replay_status", "capture_all_directions", "seek_timeline", "set_camera",
-                "list_keyframes", "add_keyframe", "update_keyframe", "remove_keyframe", "apply_camera_path"
+                "list_keyframes", "add_keyframe", "update_keyframe", "remove_keyframe", "apply_camera_path",
+                "list_time_keyframes", "add_time_keyframe", "update_time_keyframe", "remove_time_keyframe",
+                "set_replay_paused", "play_path", "stop_path", "playback_status", "preview_keyframes",
+                "start_render", "render_status", "cancel_render"
         };
         for (String name : names) {
             check("schema-" + name, json.contains("\"name\":\"" + name + "\""));
@@ -301,6 +312,128 @@ public final class AddonTests {
         public boolean taskQueueLocked() {
             return locked;
         }
+    }
+
+    private static void testTimeKeyframesAndPlayback() throws Exception {
+        FakeGameBridge bridge = new FakeGameBridge();
+        ToolDispatcher dispatcher = new ToolDispatcher(bridge);
+        Map<String, Object> added = dispatcher.call("add_time_keyframe", Json.obj(
+                "time_ms", Integer.valueOf(0),
+                "timestamp_ms", Integer.valueOf(200)
+        ));
+        check("time-add", !Boolean.TRUE.equals(added.get("isError")));
+        dispatcher.call("add_time_keyframe", Json.obj(
+                "time_ms", Integer.valueOf(1000),
+                "timestamp_ms", Integer.valueOf(1400)
+        ));
+        Map<String, Object> listed = dispatcher.call("list_time_keyframes", Json.obj());
+        check("time-list", Json.stringify(listed).contains("1400") && Json.stringify(listed).contains("timestamp_ms"));
+        Map<String, Object> updated = dispatcher.call("update_time_keyframe", Json.obj(
+                "time_ms", Integer.valueOf(1000),
+                "timestamp_ms", Integer.valueOf(1600)
+        ));
+        check("time-update", !Boolean.TRUE.equals(updated.get("isError")) && bridge.listTimeKeyframes().get(1).timestampMs == 1600);
+        dispatcher.call("remove_time_keyframe", Json.obj("time_ms", Integer.valueOf(0)));
+        check("time-remove", bridge.listTimeKeyframes().size() == 1);
+
+        List<Object> path = new ArrayList<Object>();
+        path.add(Json.obj("time_ms", Integer.valueOf(0), "x", Double.valueOf(1), "y", Double.valueOf(64), "z", Double.valueOf(2), "yaw", Double.valueOf(0), "pitch", Double.valueOf(0)));
+        path.add(Json.obj("time_ms", Integer.valueOf(2000), "x", Double.valueOf(3), "y", Double.valueOf(65), "z", Double.valueOf(4), "yaw", Double.valueOf(90), "pitch", Double.valueOf(-5), "timestamp_ms", Integer.valueOf(2500)));
+        Map<String, Object> applied = dispatcher.call("apply_camera_path", Json.obj("keyframes", path));
+        check("path-writes-times", !Boolean.TRUE.equals(applied.get("isError")) && bridge.listTimeKeyframes().size() == 2);
+        check("path-timestamp", bridge.listTimeKeyframes().get(1).timestampMs == 2500);
+
+        Map<String, Object> missing = dispatcher.call("add_time_keyframe", Json.obj("time_ms", Integer.valueOf(10)));
+        check("time-missing-timestamp", Boolean.TRUE.equals(missing.get("isError")));
+
+        Map<String, Object> played = dispatcher.call("play_path", Json.obj("from_ms", Integer.valueOf(0)));
+        check("play-path", !Boolean.TRUE.equals(played.get("isError")) && Json.stringify(played).contains("playing"));
+        Map<String, Object> stopped = dispatcher.call("stop_path", Json.obj());
+        check("stop-path", Json.stringify(stopped).contains("stopped") || Json.stringify(stopped).contains("false"));
+        Map<String, Object> paused = dispatcher.call("set_replay_paused", Json.obj("paused", Boolean.TRUE));
+        check("pause-replay", !Boolean.TRUE.equals(paused.get("isError")) && bridge.paused);
+    }
+
+    private static void testRenderTools() {
+        FakeGameBridge bridge = new FakeGameBridge();
+        ToolDispatcher dispatcher = new ToolDispatcher(bridge);
+        Map<String, Object> bad = dispatcher.call("start_render", Json.obj("fps", Integer.valueOf(0)));
+        check("render-bad-fps", Boolean.TRUE.equals(bad.get("isError")));
+        Map<String, Object> started = dispatcher.call("start_render", Json.obj(
+                "width", Integer.valueOf(1280),
+                "height", Integer.valueOf(720),
+                "fps", Integer.valueOf(30),
+                "output_filename", "shot.mp4"
+        ));
+        check("render-start", !Boolean.TRUE.equals(started.get("isError")) && Json.stringify(started).contains("rendering"));
+        Map<String, Object> status = dispatcher.call("render_status", Json.obj());
+        String statusJson = Json.stringify(status);
+        check("render-finished", statusJson.contains("finished") && statusJson.contains("shot.mp4"));
+
+        FakeGameBridge failing = new FakeGameBridge();
+        failing.renderFails = true;
+        Map<String, Object> failed = new ToolDispatcher(failing).call("start_render", Json.obj());
+        check("render-ffmpeg-error", Boolean.TRUE.equals(failed.get("isError")) && Json.stringify(failed).contains("FFmpeg"));
+
+        RenderRequest request = new RenderRequest();
+        request.outputFilename = "../escape.mp4";
+        check("render-filename", !request.validate().isEmpty());
+    }
+
+    private static void testStoryboard() throws Exception {
+        List<CameraKeyframe> positions = new ArrayList<CameraKeyframe>();
+        positions.add(new CameraKeyframe(0, 1, 64, 2, 0, 0, 0, null));
+        positions.add(new CameraKeyframe(1000, 2, 64, 3, 45, -5, 0, null));
+        positions.add(new CameraKeyframe(2000, 3, 65, 4, 90, 0, 0, null));
+        List<TimeKeyframe> times = new ArrayList<TimeKeyframe>();
+        times.add(new TimeKeyframe(0, 100));
+        times.add(new TimeKeyframe(2000, 2100));
+        StoryboardRequest request = new StoryboardRequest();
+        request.maxFrames = 3;
+        List<StoryboardPlan.Frame> frames = StoryboardPlan.select(positions, times, request);
+        check("storyboard-count", frames.size() == 3);
+        check("storyboard-timestamp", frames.get(1).timestampMs == 1100);
+
+        List<StoryboardComposer.Tile> tiles = new ArrayList<StoryboardComposer.Tile>();
+        for (StoryboardPlan.Frame frame : frames) {
+            StoryboardComposer.Tile tile = new StoryboardComposer.Tile();
+            tile.frame = frame;
+            tile.view = new RgbImage(32, 18);
+            tiles.add(tile);
+        }
+        RgbImage sheet = StoryboardComposer.compose(tiles, 320, 180);
+        check("storyboard-width", sheet.width == 8 + 2 * (320 + 8));
+        check("storyboard-height", sheet.height == 36 + 8 + 2 * (180 + 52 + 8));
+        byte[] png = PngWriter.toPng(sheet);
+        BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(png));
+        check("storyboard-png", decoded.getWidth() == sheet.width && decoded.getHeight() == sheet.height);
+
+        FakeGameBridge bridge = new FakeGameBridge();
+        ToolDispatcher dispatcher = new ToolDispatcher(bridge);
+        List<Object> path = new ArrayList<Object>();
+        path.add(Json.obj("time_ms", Integer.valueOf(0), "x", Double.valueOf(1), "y", Double.valueOf(64), "z", Double.valueOf(2), "yaw", Double.valueOf(0), "pitch", Double.valueOf(0)));
+        path.add(Json.obj("time_ms", Integer.valueOf(1500), "x", Double.valueOf(4), "y", Double.valueOf(66), "z", Double.valueOf(5), "yaw", Double.valueOf(20), "pitch", Double.valueOf(1)));
+        dispatcher.call("apply_camera_path", Json.obj("keyframes", path));
+        Map<String, Object> preview = dispatcher.call("preview_keyframes", Json.obj("max_frames", Integer.valueOf(2), "tile_width", Integer.valueOf(320), "tile_height", Integer.valueOf(180)));
+        String previewJson = Json.stringify(preview);
+        check("storyboard-tool-image", previewJson.contains("\"type\":\"image\"") || previewJson.contains("\"type\": \"image\""));
+        check("storyboard-tool-label", previewJson.contains("storyboard"));
+        check("storyboard-restore-time", bridge.currentTimeMs == 1500);
+        check("storyboard-restore-pause", bridge.paused);
+
+        Map<String, Object> both = dispatcher.call("preview_keyframes", Json.obj(
+                "time_ms", Json.arr(Integer.valueOf(0)),
+                "indices", Json.arr(Integer.valueOf(0))
+        ));
+        check("storyboard-reject-both", Boolean.TRUE.equals(both.get("isError")));
+        Map<String, Object> tooMany = dispatcher.call("preview_keyframes", Json.obj("max_frames", Integer.valueOf(10)));
+        check("storyboard-max-frames", Boolean.TRUE.equals(tooMany.get("isError")));
+
+        StoryboardRequest byIndex = new StoryboardRequest();
+        byIndex.indices.add(Integer.valueOf(2));
+        byIndex.indices.add(Integer.valueOf(0));
+        List<StoryboardPlan.Frame> indexed = StoryboardPlan.select(positions, times, byIndex);
+        check("storyboard-indices", indexed.size() == 2 && indexed.get(0).index == 2 && indexed.get(1).timestampMs == 100);
     }
 
     private static void testForgeEra() {

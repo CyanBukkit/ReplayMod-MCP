@@ -1,9 +1,13 @@
 package com.replaymodmcp.bridge;
 
-import com.replaymodmcp.image.RgbImage;
 import com.replaymodmcp.model.CameraKeyframe;
 import com.replaymodmcp.model.CameraPose;
+import com.replaymodmcp.model.PlaybackStatus;
+import com.replaymodmcp.model.RenderRequest;
+import com.replaymodmcp.model.RenderStatus;
 import com.replaymodmcp.model.ReplayStatus;
+import com.replaymodmcp.model.StoryboardRequest;
+import com.replaymodmcp.model.TimeKeyframe;
 
 import java.util.List;
 
@@ -31,6 +35,32 @@ public interface GameBridge {
     void removeKeyframe(long timeMs) throws Exception;
 
     void applyCameraPath(List<CameraKeyframe> keyframes) throws Exception;
+
+    void applyCameraPath(List<CameraKeyframe> keyframes, List<TimeKeyframe> timeKeyframes, boolean writeTimeKeyframes) throws Exception;
+
+    List<TimeKeyframe> listTimeKeyframes() throws Exception;
+
+    void addTimeKeyframe(TimeKeyframe keyframe) throws Exception;
+
+    void updateTimeKeyframe(TimeKeyframe keyframe) throws Exception;
+
+    void removeTimeKeyframe(long timeMs) throws Exception;
+
+    void setReplayPaused(boolean paused) throws Exception;
+
+    PlaybackStatus playPath(Long fromMs) throws Exception;
+
+    PlaybackStatus stopPath() throws Exception;
+
+    PlaybackStatus playbackStatus() throws Exception;
+
+    CaptureResult previewKeyframes(StoryboardRequest request) throws Exception;
+
+    RenderStatus startRender(RenderRequest request) throws Exception;
+
+    RenderStatus renderStatus() throws Exception;
+
+    RenderStatus cancelRender() throws Exception;
 
     final class CaptureResult {
         public final byte[] png;

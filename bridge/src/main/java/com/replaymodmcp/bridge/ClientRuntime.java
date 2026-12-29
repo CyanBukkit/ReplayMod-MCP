@@ -112,6 +112,21 @@ public final class ClientRuntime {
         return current != null && current.taskQueueLocked();
     }
 
+    /**
+     * Queue work for the Minecraft client thread and return immediately.
+     * Used to start a blocking ReplayMod render without waiting on the MCP thread.
+     */
+    public static void runLater(final Runnable runnable) {
+        QUEUE.add(new Task<Void>(new Callable<Void>() {
+            @Override
+            public Void call() {
+                runnable.run();
+                return null;
+            }
+        }));
+        requestDrain();
+    }
+
     public static <T> T call(final Callable<T> callable, long timeoutMs) throws Exception {
         if (isClientThread() && !taskQueueLocked()) {
             return callable.call();

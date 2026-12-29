@@ -30,6 +30,10 @@ public final class KeyframeJson {
         keyframe.fov = fov == null ? null : Float.valueOf(fov.floatValue());
         Boolean spectator = Json.asBoolean(obj.get("spectator"));
         keyframe.spectator = spectator != null && spectator.booleanValue();
+        Long timestamp = firstLong(obj, "timestamp_ms", "timestampMs");
+        if (timestamp != null) {
+            keyframe.timestampMs = Integer.valueOf(timestamp.intValue());
+        }
         return keyframe;
     }
 

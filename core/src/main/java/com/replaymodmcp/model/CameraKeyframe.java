@@ -14,6 +14,8 @@ public final class CameraKeyframe {
     public float roll;
     /** Optional. ReplayMod's camera path does not store FOV; the addon keeps it as a sidecar value. */
     public Float fov;
+    /** Optional recording timestamp used when a matching time keyframe is written. Defaults to timeMs. */
+    public Integer timestampMs;
     public boolean spectator;
 
     public CameraKeyframe() {}
@@ -32,6 +34,7 @@ public final class CameraKeyframe {
     public CameraKeyframe copy() {
         CameraKeyframe copy = new CameraKeyframe(timeMs, x, y, z, yaw, pitch, roll, fov);
         copy.spectator = spectator;
+        copy.timestampMs = timestampMs;
         return copy;
     }
 }

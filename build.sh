@@ -53,7 +53,7 @@ echo "== inspect universal jar entries =="
 "$JAVA" -cp "$BUILD/classes:$BUILD/test:$BUILD/stubs" com.replaymodmcp.UniversalJarTests "$DIST/replaymod-mcp.jar"
 
 echo "== verify ReplayMod camera API on downloaded jars when present =="
-python3 "$ROOT/tools/verify_replaymod_api.py" /tmp/rmjars || true
+python3 "$ROOT/tools/verify_replaymod_api.py" /tmp/rmjars
 
 echo "Build complete. Universal jar: $DIST/replaymod-mcp.jar"
 ls -1 "$DIST"

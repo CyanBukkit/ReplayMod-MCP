@@ -1,5 +1,5 @@
 {
-  "addonVersion": "1.2.0",
+  "addonVersion": "1.3.0",
   "universalJar": "replaymod-mcp.jar",
   "targets": [
     {"mc": "1.7.10", "loader": "forge", "replaymod": "1.7.10-2.5.2", "group": "1.7.10", "entrypoint": "forge1710", "publicDownload": true},
