@@ -9,13 +9,15 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Client-thread queue and frame counter. Loader entrypoints call {@link #onClientTick()}
- * and {@link #onRenderFrame()} when they can. Work is executed on the Minecraft
- * client thread whenever a scheduler is available.
+ * and {@link #onRenderFrame()} when they can. Work runs on the Minecraft client
+ * thread only while that thread is not holding the scheduled-task queue lock.
+ * ReplayMod's packet seek throws or stalls if it runs while that lock is held.
  */
 public final class ClientRuntime {
     public interface Scheduler {
         void execute(Runnable runnable);
         boolean isClientThread();
+        boolean taskQueueLocked();
     }
 
     private static final ConcurrentLinkedQueue<Task<?>> QUEUE = new ConcurrentLinkedQueue<Task<?>>();
@@ -41,17 +43,7 @@ public final class ClientRuntime {
             public void run() {
                 while (started) {
                     try {
-                        Scheduler current = scheduler;
-                        if (current != null) {
-                            current.execute(new Runnable() {
-                                @Override
-                                public void run() {
-                                    drain();
-                                }
-                            });
-                        } else {
-                            drain();
-                        }
+                        requestDrain();
                         Thread.sleep(20L);
                     } catch (InterruptedException e) {
                         return;
@@ -64,14 +56,39 @@ public final class ClientRuntime {
         pump.start();
     }
 
+    public static synchronized void resetForTests() {
+        started = false;
+        if (pump != null) {
+            pump.interrupt();
+            pump = null;
+        }
+        QUEUE.clear();
+        scheduler = null;
+        FRAMES.set(0);
+        TICKS.set(0);
+    }
+
     public static void onClientTick() {
         TICKS.incrementAndGet();
+        flushDeferred();
         drain();
     }
 
     public static void onRenderFrame() {
         FRAMES.incrementAndGet();
+        flushDeferred();
         drain();
+    }
+
+    private static void flushDeferred() {
+        Scheduler current = scheduler;
+        if (current instanceof FlushableScheduler) {
+            ((FlushableScheduler) current).flushDeferred();
+        }
+    }
+
+    public interface FlushableScheduler extends Scheduler {
+        void flushDeferred();
     }
 
     public static int frameCount() {
@@ -90,21 +107,18 @@ public final class ClientRuntime {
         return Thread.currentThread() == pump;
     }
 
+    public static boolean taskQueueLocked() {
+        Scheduler current = scheduler;
+        return current != null && current.taskQueueLocked();
+    }
+
     public static <T> T call(final Callable<T> callable, long timeoutMs) throws Exception {
-        if (isClientThread()) {
+        if (isClientThread() && !taskQueueLocked()) {
             return callable.call();
         }
         final Task<T> task = new Task<T>(callable);
         QUEUE.add(task);
-        Scheduler current = scheduler;
-        if (current != null) {
-            current.execute(new Runnable() {
-                @Override
-                public void run() {
-                    drain();
-                }
-            });
-        }
+        requestDrain();
         if (!task.done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
             throw new GameBridge.BridgeException("Timed out waiting for the Minecraft client thread");
         }
@@ -119,6 +133,36 @@ public final class ClientRuntime {
     }
 
     public static void drain() {
+        if (taskQueueLocked()) {
+            return;
+        }
+        Task<?> task;
+        while ((task = QUEUE.poll()) != null) {
+            if (taskQueueLocked()) {
+                QUEUE.add(task);
+                return;
+            }
+            task.run();
+        }
+    }
+
+    private static void requestDrain() {
+        Scheduler current = scheduler;
+        if (current == null) {
+            if (isClientThread() && !taskQueueLocked()) {
+                drainUnlocked();
+            }
+            return;
+        }
+        current.execute(new Runnable() {
+            @Override
+            public void run() {
+                drain();
+            }
+        });
+    }
+
+    private static void drainUnlocked() {
         Task<?> task;
         while ((task = QUEUE.poll()) != null) {
             task.run();

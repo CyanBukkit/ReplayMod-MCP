@@ -38,8 +38,8 @@ public final class McpProtocol {
             return Json.stringify(result(id, Json.obj(
                     "protocolVersion", PROTOCOL_VERSION,
                     "capabilities", Json.obj("tools", Json.obj("listChanged", Boolean.FALSE)),
-                    "serverInfo", Json.obj("name", "replaymod-mcp", "version", "1.0.0"),
-                    "instructions", "Open a ReplayMod replay, then call capture_all_directions. Decide keyframes from the labeled image and write them with add_keyframe or apply_camera_path."
+                    "serverInfo", Json.obj("name", "replaymod-mcp", "version", "1.2.0"),
+                    "instructions", "Open a ReplayMod replay, then call capture_all_directions. Decide keyframes from the labeled image and write them with add_keyframe or apply_camera_path. If seek_timeline or set_camera fails, or current_time_ms does not reach the requested time, stop and report the error."
             )));
         }
         if ("ping".equals(method)) {

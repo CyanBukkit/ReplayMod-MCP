@@ -9,6 +9,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 final class MinecraftAccess {
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Runnable> DEFERRED =
+            new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+    private static final java.util.concurrent.atomic.AtomicBoolean FLUSH_SCHEDULED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private final ClassLoader loader;
     private Class<?> minecraftClass;
     private Object minecraft;
@@ -80,23 +85,113 @@ final class MinecraftAccess {
         return new File(".");
     }
 
-    void runOnClient(Runnable runnable) {
+    void runOnClient(final Runnable runnable) {
         Object mc = minecraft();
         if (mc == null) {
             runnable.run();
             return;
         }
-        Method execute = Reflect.findMethodByArity(mc.getClass(),
+        if (isClientThread(mc) && !taskQueueLocked()) {
+            runnable.run();
+            return;
+        }
+        // Minecraft 1.8-1.12 runs scheduled tasks while holding the queue lock.
+        // ReplayMod packet seeks call executeTaskQueue, which throws or stalls in that state.
+        // Queue the work and run it later from a tick, or from ReplayMod's lock-free scheduler.
+        defer(runnable);
+        requestLockFreeFlush();
+    }
+
+    void flushDeferred() {
+        if (taskQueueLocked()) {
+            return;
+        }
+        Runnable next;
+        while ((next = DEFERRED.poll()) != null) {
+            if (taskQueueLocked()) {
+                DEFERRED.add(next);
+                return;
+            }
+            next.run();
+        }
+    }
+
+    private void requestLockFreeFlush() {
+        if (!FLUSH_SCHEDULED.compareAndSet(false, true)) {
+            return;
+        }
+        Runnable flush = new Runnable() {
+            @Override
+            public void run() {
+                FLUSH_SCHEDULED.set(false);
+                if (taskQueueLocked()) {
+                    // Still inside Minecraft's scheduled-task lock. Leave the work queued;
+                    // the next client tick or render frame runs it after the lock is released.
+                    return;
+                }
+                flushDeferred();
+            }
+        };
+        if (runLaterWithoutLock(flush)) {
+            return;
+        }
+        Object mc = minecraft();
+        Method execute = mc == null ? null : Reflect.findMethodByArity(mc.getClass(),
                 new String[] {"execute", "addScheduledTask", "tell", "func_152344_a", "method_18859", "method_20493"}, 1);
         if (execute != null) {
             try {
                 execute.setAccessible(true);
-                execute.invoke(mc, runnable);
+                execute.invoke(mc, flush);
                 return;
             } catch (Throwable ignored) {
             }
         }
-        runnable.run();
+        FLUSH_SCHEDULED.set(false);
+    }
+
+    boolean taskQueueLocked() {
+        Object queue = scheduledTasks();
+        return queue != null && Thread.holdsLock(queue);
+    }
+
+    private boolean isClientThread(Object mc) {
+        Object value = Reflect.invokeOptional(mc, new String[] {"isCallingFromMinecraftThread", "isSameThread", "method_18854", "func_152345_ab"});
+        return value instanceof Boolean && ((Boolean) value).booleanValue();
+    }
+
+    private boolean runLaterWithoutLock(Runnable runnable) {
+        try {
+            Class<?> type = Class.forName("com.replaymod.core.ReplayMod", false, loader);
+            Object instance = Reflect.getStaticField(type, "instance");
+            if (instance == null) {
+                return false;
+            }
+            Method method = Reflect.findMethodByArity(instance.getClass(), new String[] {"runLaterWithoutLock"}, 1);
+            if (method == null) {
+                return false;
+            }
+            method.setAccessible(true);
+            method.invoke(instance, runnable);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private Object scheduledTasks() {
+        Object mc = minecraft();
+        if (mc == null) {
+            return null;
+        }
+        Object queue = Reflect.invokeOptional(mc, new String[] {"getScheduledTasks"});
+        if (queue != null) {
+            return queue;
+        }
+        return Reflect.getField(mc, "scheduledTasks", "field_152351_aB", "pendingTasks", "field_17404");
+    }
+
+    private void defer(Runnable runnable) {
+        DEFERRED.add(runnable);
     }
 
     CameraPose readCameraPose(Object cameraEntity) {

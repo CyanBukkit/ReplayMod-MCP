@@ -2,6 +2,7 @@ package com.replaymodmcp;
 
 import com.replaymodmcp.detect.ForgeEra;
 import com.replaymodmcp.detect.VersionDiscovery;
+import com.replaymodmcp.bridge.ClientRuntime;
 import com.replaymodmcp.image.Direction;
 import com.replaymodmcp.image.PanoramaComposer;
 import com.replaymodmcp.image.PngWriter;
@@ -12,6 +13,7 @@ import com.replaymodmcp.mcp.McpProtocol;
 import com.replaymodmcp.model.CameraKeyframe;
 import com.replaymodmcp.model.KeyframeJson;
 import com.replaymodmcp.model.KeyframeValidator;
+import com.replaymodmcp.model.SeekCheck;
 import com.replaymodmcp.tools.ToolDispatcher;
 import com.replaymodmcp.tools.ToolSchemas;
 
@@ -42,6 +44,10 @@ public final class AddonTests {
         testMcpProtocolAndHttp();
         testVersionDiscovery();
         testForgeEra();
+        testSeekCheck();
+        testSeekResultChecking();
+        testKeyframeWrites();
+        testLockSafeScheduling();
         System.out.println("passed=" + passed + " failed=" + failed);
         if (failed > 0) {
             System.exit(1);
@@ -156,6 +162,145 @@ public final class AddonTests {
         check("ver-dir-reject", VersionDiscovery.fromGameDirectoryName("fabric-instance") == null);
         check("ver-1710", "1.7.10".equals(VersionDiscovery.minecraftVersion("1.7.10")));
         check("ver-1143", "1.14.3".equals(VersionDiscovery.first("", "1.14.3")));
+    }
+
+    private static void testSeekCheck() {
+        check("seek-exact", SeekCheck.reached(4150, 4150));
+        check("seek-tolerance", SeekCheck.reached(4150, 4200));
+        check("seek-miss", !SeekCheck.reached(4150, 2250));
+        check("seek-message", SeekCheck.mismatchMessage(4150, 2250).contains("4150")
+                && SeekCheck.mismatchMessage(4150, 2250).contains("2250"));
+    }
+
+    private static void testSeekResultChecking() {
+        FakeGameBridge ok = new FakeGameBridge();
+        ToolDispatcher dispatcher = new ToolDispatcher(ok);
+        Map<String, Object> moved = dispatcher.call("seek_timeline", Json.obj("time_ms", Integer.valueOf(4150)));
+        check("seek-ok", !Boolean.TRUE.equals(moved.get("isError")) && Json.stringify(moved).contains("4150"));
+        check("seek-status-time", ok.status().currentTimeMs == 4150);
+        try {
+            check("seek-capture-time", ok.captureAllDirections(64).timeMs == 4150);
+        } catch (Exception e) {
+            check("seek-capture-time", false);
+        }
+
+        FakeGameBridge stuck = new FakeGameBridge();
+        stuck.stickSeek = true;
+        ToolDispatcher stuckDispatcher = new ToolDispatcher(stuck);
+        Map<String, Object> failed = stuckDispatcher.call("seek_timeline", Json.obj("time_ms", Integer.valueOf(4150)));
+        check("seek-stuck-error", Boolean.TRUE.equals(failed.get("isError")));
+        check("seek-stuck-message", Json.stringify(failed).contains("current_time_ms"));
+        check("seek-stuck-time", stuck.currentTimeMs == 1500);
+    }
+
+    private static void testKeyframeWrites() throws Exception {
+        FakeGameBridge bridge = new FakeGameBridge();
+        ToolDispatcher dispatcher = new ToolDispatcher(bridge);
+        Map<String, Object> added = dispatcher.call("add_keyframe", Json.obj(
+                "time_ms", Integer.valueOf(1200),
+                "x", Double.valueOf(1),
+                "y", Double.valueOf(64),
+                "z", Double.valueOf(-2),
+                "yaw", Double.valueOf(90),
+                "pitch", Double.valueOf(-10),
+                "roll", Double.valueOf(0)
+        ));
+        check("write-add-ok", !Boolean.TRUE.equals(added.get("isError")));
+        check("write-add-listed", bridge.listKeyframes().size() == 1 && bridge.listKeyframes().get(0).timeMs == 1200L);
+
+        List<Object> path = new ArrayList<Object>();
+        path.add(Json.obj(
+                "time_ms", Integer.valueOf(800),
+                "x", Double.valueOf(2),
+                "y", Double.valueOf(65),
+                "z", Double.valueOf(3),
+                "yaw", Double.valueOf(0),
+                "pitch", Double.valueOf(5)
+        ));
+        path.add(Json.obj(
+                "time_ms", Integer.valueOf(1600),
+                "x", Double.valueOf(4),
+                "y", Double.valueOf(66),
+                "z", Double.valueOf(5),
+                "yaw", Double.valueOf(180),
+                "pitch", Double.valueOf(-5)
+        ));
+        Map<String, Object> applied = dispatcher.call("apply_camera_path", Json.obj("keyframes", path));
+        check("write-path-ok", !Boolean.TRUE.equals(applied.get("isError")));
+        check("write-path-count", bridge.listKeyframes().size() == 2);
+        Map<String, Object> listed = dispatcher.call("list_keyframes", Json.obj());
+        String listedJson = Json.stringify(listed);
+        check("write-path-markers", listedJson.contains("800") && listedJson.contains("1600"));
+
+        FakeGameBridge silent = new FakeGameBridge();
+        silent.silentWrites = true;
+        Map<String, Object> missing = new ToolDispatcher(silent).call("add_keyframe", Json.obj(
+                "time_ms", Integer.valueOf(900),
+                "x", Double.valueOf(1),
+                "y", Double.valueOf(2),
+                "z", Double.valueOf(3),
+                "yaw", Double.valueOf(0),
+                "pitch", Double.valueOf(0)
+        ));
+        check("write-missing-error", Boolean.TRUE.equals(missing.get("isError")));
+    }
+
+    private static void testLockSafeScheduling() throws Exception {
+        ClientRuntime.resetForTests();
+        final LockScheduler scheduler = new LockScheduler();
+        ClientRuntime.setScheduler(scheduler);
+        final boolean[] ran = new boolean[] {false};
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ClientRuntime.call(new java.util.concurrent.Callable<Void>() {
+                        @Override
+                        public Void call() {
+                            ran[0] = true;
+                            return null;
+                        }
+                    }, 2000L);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        }, "lock-safe-test");
+        worker.start();
+        Thread.sleep(80L);
+        check("lock-held-not-run", !ran[0]);
+        scheduler.locked = false;
+        scheduler.client = true;
+        ClientRuntime.onClientTick();
+        worker.join(2000L);
+        check("lock-released-ran", ran[0] && !worker.isAlive());
+        ClientRuntime.resetForTests();
+    }
+
+    private static final class LockScheduler implements ClientRuntime.Scheduler {
+        volatile boolean locked = true;
+        volatile boolean client = false;
+        final java.util.concurrent.ConcurrentLinkedQueue<Runnable> pending =
+                new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+
+        @Override
+        public void execute(Runnable runnable) {
+            if (client && !locked) {
+                runnable.run();
+            } else {
+                pending.add(runnable);
+            }
+        }
+
+        @Override
+        public boolean isClientThread() {
+            return client && Thread.currentThread().getName().equals("client-tick");
+        }
+
+        @Override
+        public boolean taskQueueLocked() {
+            return locked;
+        }
     }
 
     private static void testForgeEra() {

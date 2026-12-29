@@ -6,6 +6,7 @@ import com.replaymodmcp.model.CameraKeyframe;
 import com.replaymodmcp.model.CameraPose;
 import com.replaymodmcp.model.KeyframeJson;
 import com.replaymodmcp.model.ReplayStatus;
+import com.replaymodmcp.model.SeekCheck;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -53,12 +54,15 @@ public final class ToolDispatcher {
                     return error("time_ms is required");
                 }
                 bridge.seekTimeline(time.longValue());
-                return textResult(statusJson(bridge.status()), false);
+                return seekResult(time.longValue());
             }
             if ("set_camera".equals(name)) {
                 CameraPose pose = poseFrom(arguments);
                 Long time = Json.asLong(arguments.get("time_ms"));
                 bridge.setCamera(pose, time);
+                if (time != null) {
+                    return seekResult(time.longValue());
+                }
                 return textResult(statusJson(bridge.status()), false);
             }
             if ("list_keyframes".equals(name)) {
@@ -72,12 +76,12 @@ public final class ToolDispatcher {
             if ("add_keyframe".equals(name)) {
                 CameraKeyframe keyframe = KeyframeJson.parse(arguments);
                 bridge.addKeyframe(keyframe);
-                return textResult(Json.obj("ok", Boolean.TRUE, "keyframe", KeyframeJson.toJson(keyframe)), false);
+                return writeResult(keyframe.timeMs, Json.obj("ok", Boolean.TRUE, "keyframe", KeyframeJson.toJson(keyframe)));
             }
             if ("update_keyframe".equals(name)) {
                 CameraKeyframe keyframe = KeyframeJson.parse(arguments);
                 bridge.updateKeyframe(keyframe);
-                return textResult(Json.obj("ok", Boolean.TRUE, "keyframe", KeyframeJson.toJson(keyframe)), false);
+                return writeResult(keyframe.timeMs, Json.obj("ok", Boolean.TRUE, "keyframe", KeyframeJson.toJson(keyframe)));
             }
             if ("remove_keyframe".equals(name)) {
                 Long time = Json.asLong(arguments.get("time_ms"));
@@ -90,7 +94,13 @@ public final class ToolDispatcher {
             if ("apply_camera_path".equals(name)) {
                 List<CameraKeyframe> keyframes = KeyframeJson.parsePath(arguments.get("keyframes"));
                 bridge.applyCameraPath(keyframes);
-                return textResult(Json.obj("ok", Boolean.TRUE, "count", Integer.valueOf(keyframes.size())), false);
+                List<CameraKeyframe> stored = bridge.listKeyframes();
+                for (CameraKeyframe keyframe : keyframes) {
+                    if (!containsTime(stored, keyframe.timeMs)) {
+                        return error("Keyframe at time_ms " + keyframe.timeMs + " was not stored on the ReplayMod position timeline.");
+                    }
+                }
+                return textResult(Json.obj("ok", Boolean.TRUE, "count", Integer.valueOf(keyframes.size()), "keyframes", keyframeArray(stored)), false);
             }
             return error("Unknown tool: " + name);
         } catch (Throwable t) {
@@ -136,6 +146,40 @@ public final class ToolDispatcher {
             throw new Json.JsonException(key + " is required");
         }
         return value.doubleValue();
+    }
+
+    private Map<String, Object> seekResult(long requestedMs) {
+        ReplayStatus status = bridge.status();
+        if (!SeekCheck.reached(requestedMs, status.currentTimeMs)) {
+            return error(SeekCheck.mismatchMessage(requestedMs, status.currentTimeMs));
+        }
+        return textResult(statusJson(status), false);
+    }
+
+    private Map<String, Object> writeResult(long timeMs, Map<String, Object> payload) throws Exception {
+        List<CameraKeyframe> stored = bridge.listKeyframes();
+        if (!containsTime(stored, timeMs)) {
+            return error("Keyframe at time_ms " + timeMs + " was not stored on the ReplayMod position timeline.");
+        }
+        payload.put("keyframes", keyframeArray(stored));
+        return textResult(payload, false);
+    }
+
+    private static boolean containsTime(List<CameraKeyframe> keyframes, long timeMs) {
+        for (CameraKeyframe keyframe : keyframes) {
+            if (keyframe.timeMs == timeMs) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Object> keyframeArray(List<CameraKeyframe> keyframes) {
+        List<Object> array = new ArrayList<Object>();
+        for (CameraKeyframe keyframe : keyframes) {
+            array.add(KeyframeJson.toJson(keyframe));
+        }
+        return array;
     }
 
     private static Map<String, Object> textResult(Object payload, boolean error) {

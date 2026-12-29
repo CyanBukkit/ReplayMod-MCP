@@ -35,10 +35,15 @@ public final class ReplayModBridge implements GameBridge {
         this.minecraftHint = minecraftHint == null ? "" : minecraftHint;
         this.minecraft = new MinecraftAccess(ReplayModBridge.class.getClassLoader());
         this.fovSidecar = new FovSidecar(minecraft.gameDir());
-        ClientRuntime.setScheduler(new ClientRuntime.Scheduler() {
+        ClientRuntime.setScheduler(new ClientRuntime.FlushableScheduler() {
             @Override
             public void execute(Runnable runnable) {
                 minecraft.runOnClient(runnable);
+            }
+
+            @Override
+            public void flushDeferred() {
+                minecraft.flushDeferred();
             }
 
             @Override
@@ -49,6 +54,11 @@ public final class ReplayModBridge implements GameBridge {
                 }
                 Object value = Reflect.invokeOptional(mc, new String[] {"isCallingFromMinecraftThread", "isSameThread", "method_18854", "func_152345_ab"});
                 return value instanceof Boolean && ((Boolean) value).booleanValue();
+            }
+
+            @Override
+            public boolean taskQueueLocked() {
+                return minecraft.taskQueueLocked();
             }
         });
         ClientRuntime.start();
@@ -100,18 +110,18 @@ public final class ReplayModBridge implements GameBridge {
 
     @Override
     public void setCamera(final CameraPose pose, final Long timeMs) throws Exception {
+        if (timeMs != null) {
+            seekTimeline(timeMs.longValue());
+        }
         ClientRuntime.call(new Callable<Void>() {
             @Override
             public Void call() throws Exception {
-                if (timeMs != null) {
-                    seekOnClient(timeMs.longValue());
-                }
                 Object handler = requireHandler();
                 invoke(handler, "spectateCamera");
                 minecraft.setCamera(requireCamera(), pose);
                 return null;
             }
-        }, 15000L);
+        }, 8000L);
     }
 
     @Override
@@ -122,7 +132,8 @@ public final class ReplayModBridge implements GameBridge {
                 seekOnClient(timeMs);
                 return null;
             }
-        }, 20000L);
+        }, 25000L);
+        waitUntilTime(timeMs);
     }
 
     @Override
@@ -151,6 +162,8 @@ public final class ReplayModBridge implements GameBridge {
                         Float.valueOf(keyframe.yaw), Float.valueOf(keyframe.pitch), Float.valueOf(keyframe.roll),
                         Integer.valueOf(-1));
                 fovSidecar.put(keyframe.timeMs, keyframe.fov);
+                refreshPathingUi();
+                requireWritten(keyframe.timeMs);
                 return null;
             }
         }, 10000L);
@@ -178,6 +191,8 @@ public final class ReplayModBridge implements GameBridge {
                     invoke(rawTimeline, "pushChange", change);
                 }
                 fovSidecar.put(keyframe.timeMs, keyframe.fov);
+                refreshPathingUi();
+                requireWritten(keyframe.timeMs);
                 return null;
             }
         }, 10000L);
@@ -194,6 +209,7 @@ public final class ReplayModBridge implements GameBridge {
                 }
                 invoke(timeline, "removePositionKeyframe", Long.valueOf(timeMs));
                 fovSidecar.remove(timeMs);
+                refreshPathingUi();
                 return null;
             }
         }, 10000L);
@@ -224,6 +240,10 @@ public final class ReplayModBridge implements GameBridge {
                             Float.valueOf(keyframe.yaw), Float.valueOf(keyframe.pitch), Float.valueOf(keyframe.roll),
                             Integer.valueOf(-1));
                     fovSidecar.put(keyframe.timeMs, keyframe.fov);
+                }
+                refreshPathingUi();
+                for (CameraKeyframe keyframe : keyframes) {
+                    requireWritten(keyframe.timeMs);
                 }
                 return null;
             }
@@ -364,8 +384,72 @@ public final class ReplayModBridge implements GameBridge {
         if (timeMs < 0 || (duration > 0 && timeMs > duration)) {
             throw new BridgeException("time_ms " + timeMs + " is outside replay duration " + duration);
         }
+        ensureJumpable(handler);
         invoke(handler, "doJump", Integer.valueOf((int) timeMs), Boolean.TRUE);
         invoke(handler, "spectateCamera");
+    }
+
+    private void ensureJumpable(Object handler) throws BridgeException {
+        Object sender = invoke(handler, "getReplaySender");
+        if (sender == null) {
+            throw new BridgeException("Replay sender is not available.");
+        }
+        Object async = Reflect.invokeOptional(sender, new String[] {"isAsyncMode"});
+        if (Boolean.FALSE.equals(async)) {
+            Reflect.invokeOptional(sender, new String[] {"setAsyncMode"}, Boolean.TRUE);
+            async = Reflect.invokeOptional(sender, new String[] {"isAsyncMode"});
+        }
+        if (Boolean.FALSE.equals(async)) {
+            throw new BridgeException("Replay is not in a jumpable async mode, so the timeline cannot seek.");
+        }
+    }
+
+    private void waitUntilTime(long timeMs) throws Exception {
+        long deadline = System.currentTimeMillis() + 8000L;
+        int actual = -1;
+        while (System.currentTimeMillis() < deadline) {
+            actual = ClientRuntime.call(new Callable<Integer>() {
+                @Override
+                public Integer call() {
+                    return Integer.valueOf(currentTimeMs());
+                }
+            }, 2000L).intValue();
+            if (com.replaymodmcp.model.SeekCheck.reached(timeMs, actual)) {
+                return;
+            }
+            Thread.sleep(20L);
+        }
+        if (!com.replaymodmcp.model.SeekCheck.reached(timeMs, actual)) {
+            throw new BridgeException(com.replaymodmcp.model.SeekCheck.mismatchMessage(timeMs, actual));
+        }
+    }
+
+    private void requireWritten(long timeMs) throws Exception {
+        List<CameraKeyframe> keyframes = listOnClient();
+        for (CameraKeyframe keyframe : keyframes) {
+            if (keyframe.timeMs == timeMs) {
+                return;
+            }
+        }
+        throw new BridgeException("Keyframe at time_ms " + timeMs + " was not stored on the ReplayMod position timeline.");
+    }
+
+    private void refreshPathingUi() {
+        try {
+            Object simple = simplePathing();
+            if (simple == null) {
+                return;
+            }
+            Object gui = Reflect.invokeOptional(simple, new String[] {"getGuiPathing"});
+            if (gui == null) {
+                return;
+            }
+            Object timeline = Reflect.getField(gui, "timeline");
+            if (timeline != null) {
+                Reflect.invokeOptional(timeline, new String[] {"update", "refresh"});
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private List<CameraKeyframe> listOnClient() throws Exception {

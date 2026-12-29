@@ -23,6 +23,8 @@ public final class FakeGameBridge implements GameBridge {
     public int currentTimeMs = 1500;
     public CameraPose camera = new CameraPose(10, 64, -3, 90, 10, 0, 70);
     public final List<CameraKeyframe> keyframes = new ArrayList<CameraKeyframe>();
+    public boolean stickSeek;
+    public boolean silentWrites;
 
     @Override
     public ReplayStatus status() {
@@ -78,7 +80,7 @@ public final class FakeGameBridge implements GameBridge {
 
     @Override
     public void setCamera(CameraPose pose, Long timeMs) {
-        if (timeMs != null) {
+        if (timeMs != null && !stickSeek) {
             currentTimeMs = timeMs.intValue();
         }
         camera = pose;
@@ -89,7 +91,9 @@ public final class FakeGameBridge implements GameBridge {
         if (timeMs < 0 || timeMs > durationMs) {
             throw new BridgeException("time_ms out of range");
         }
-        currentTimeMs = (int) timeMs;
+        if (!stickSeek) {
+            currentTimeMs = (int) timeMs;
+        }
     }
 
     @Override
@@ -99,6 +103,9 @@ public final class FakeGameBridge implements GameBridge {
 
     @Override
     public void addKeyframe(CameraKeyframe keyframe) throws Exception {
+        if (silentWrites) {
+            return;
+        }
         failIfInvalid(keyframe);
         for (CameraKeyframe existing : keyframes) {
             if (existing.timeMs == keyframe.timeMs) {

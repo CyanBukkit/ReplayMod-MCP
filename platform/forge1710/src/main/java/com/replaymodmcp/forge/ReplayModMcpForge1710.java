@@ -17,7 +17,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 @Mod(
         modid = ReplayModMcpForge1710.MODID,
         name = "ReplayMod MCP",
-        version = "1.1.0",
+        version = "1.2.0",
         clientSideOnly = true,
         acceptableRemoteVersions = "*",
         acceptedMinecraftVersions = "[1.7.10]"

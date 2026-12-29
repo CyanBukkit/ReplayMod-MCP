@@ -46,7 +46,7 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     manifest = (
         "Manifest-Version: 1.0\n"
         "Implementation-Title: ReplayMod MCP\n"
-        "Implementation-Version: 1.1.0\n"
+        "Implementation-Version: 1.2.0\n"
         "Implementation-Vendor: CyanBukkit\n"
     )
     zf.writestr("META-INF/MANIFEST.MF", manifest)
@@ -54,7 +54,7 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
 matrix = json.load(open(os.path.join(root, "versions", "matrix.json"), encoding="utf-8"))
 index = {
     "addon": "replaymod-mcp",
-    "version": matrix.get("addonVersion", "1.1.0"),
+    "version": matrix.get("addonVersion", "1.2.0"),
     "jar": jar_name,
     "stdio": "replaymod-mcp-stdio.jar",
     "targets": matrix["targets"],

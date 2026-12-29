@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "replaymodmcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "ReplayMod MCP",
   "description": "Client MCP addon for ReplayMod. This same jar also loads on Forge 1.7.10 through 1.13.2. On Fabric it covers 1.14.2 through 26.3.",
   "authors": ["CyanBukkit"],

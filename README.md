@@ -14,11 +14,9 @@
 4. 模型根据图像决定 `time_ms`、`x/y/z`、`yaw/pitch/roll`。
 5. 模型用 `add_keyframe` 或 `apply_camera_path` 写回 ReplayMod 相机路径。
 
-Codex、Claude、豆包的 Skill 分别在：
+Codex、Claude、豆包共用同一份 Skill：
 
-- `skills/codex/replaymod-camera/SKILL.md`
-- `skills/claude/replaymod-camera/SKILL.md`
-- `skills/doubao/replaymod-camera/SKILL.md`
+- `skills/replaymod-camera/SKILL.md`
 
 其他能看图的文本模型也可以直接调用同一组 MCP 工具。不需要 API key。
 
@@ -77,11 +75,13 @@ stdio 代理默认转发到 `http://127.0.0.1:18765/mcp`，可用第一个参数
 
 ## 加载 Skill
 
-- Codex：把 `skills/codex/replaymod-camera` 放到 Codex 的 skills 目录。
-- Claude：把 `skills/claude/replaymod-camera` 放到 Claude 的 skills 目录。
-- 豆包：把 `skills/doubao/replaymod-camera` 作为技能/提示词目录加载。
+Codex、Claude、豆包都加载同一个目录 `skills/replaymod-camera`：
 
-三个 Skill 使用同一套工具名和工作流，不绑定某一家模型。
+- Codex：把 `skills/replaymod-camera` 放到 Codex 的 skills 目录。
+- Claude：把 `skills/replaymod-camera` 放到 Claude 的 skills 目录。
+- 豆包：把 `skills/replaymod-camera` 作为技能/提示词目录加载。
+
+这份 Skill 要求只通过 MCP 工具观察、跳转、移动相机和写关键帧。不要用 Shell 或本地游戏文件代替这些工具。看过合成图并决定关键帧后，必须写入 `add_keyframe` 或 `apply_camera_path`，然后最多核对一次。如果跳转失败，或 `current_time_ms` 没有到达请求时间，停止并报告，不要继续预览。
 
 ## MCP 工具
 
@@ -89,8 +89,8 @@ stdio 代理默认转发到 `http://127.0.0.1:18765/mcp`，可用第一个参数
 |---|---|
 | `replay_status` | 回放是否打开、当前时间、时长、相机姿态、版本和 MCP 地址 |
 | `capture_all_directions` | 拍摄当前视角和六个方向，合成一张带标签的图，保存 PNG，并以 MCP image 返回 |
-| `seek_timeline` | 跳到指定 `time_ms` |
-| `set_camera` | 移动相机，不写关键帧；可选先跳时间 |
+| `seek_timeline` | 跳到指定 `time_ms`。成功后返回的 `current_time_ms` 应到达该时间；否则返回错误 |
+| `set_camera` | 移动相机，不写关键帧；可选先跳时间。带 `time_ms` 时同样检查跳转结果 |
 | `list_keyframes` | 列出 ReplayMod 相机路径关键帧 |
 | `add_keyframe` | 新增位置关键帧 |
 | `update_keyframe` | 更新已有位置关键帧 |
@@ -120,6 +120,8 @@ ReplayMod 没有公开 API。插件通过反射调用各版本 jar 中稳定存�
 - `SPTimeline.addPositionKeyframe` / `updatePositionKeyframe` / `removePositionKeyframe`
 
 这些方法已在下载到的 41 个官方 ReplayMod jar 上用 `javap` 核对，覆盖 1.7.10-2.5.2、1.8-2.6.15、1.12.2-2.6.28、1.14.2/1.14.3 测试版、1.16.2/1.16.3 旧构建、1.17-2.6.12，以及 1.14.4 至 26.3 的现行构建。
+
+`addPositionKeyframe` 会把关键帧写进当前 `SPTimeline` 并 `pushChange`。ReplayMod 打开回放时就会建立这条当前时间轴；客户端关键帧时间轴每帧从 `getCurrentTimeline()` 读取标记。插件写入后会再列出关键帧，确认该时间点已经在位置时间轴上，并尽量刷新路径界面。自动保存会在撤销栈变化后把时间轴写进回放里的 `timelines.json`。测试时看到的空 `timelines.json` 只说明当时还没有写入关键帧，不代表写入接口不能保存。
 
 `updatePositionKeyframe` 只应用更改，不会自动 `pushChange`。插件在更新后会把返回的 Change 推入时间轴，以便 ReplayMod 自动保存能看到这次修改。
 
@@ -216,13 +218,16 @@ ReplayMod 相机路径保存时间、位置和 yaw/pitch/roll，不保存 FOV。
 - MCP initialize / tools/list / tools/call
 - 本机 HTTP `/health` 与 `/mcp`
 - 版本字符串解析与 Forge 世代探测
+- 跳转结果检查：成功跳转后状态和拍摄时间一致；跳转后时间不变则返回错误
+- 调度锁：任务队列仍被占用时不在该锁内执行客户端工作，解锁后的 tick 再执行
+- 关键帧写入后能被 `list_keyframes` 列出；写入后列不出来则返回错误
 - 通用 jar 是否同时包含 Fabric / Forge 1.7.10 / Forge 1.8+ 入口和对应元数据，以及是否为 Java 8 字节码
 
 这些测试不启动 Minecraft。
 
 ## 限制
 
-- 本次构建环境没有启动任何 Minecraft / ReplayMod 客户端，因此没有进行游戏内截图、跳转或关键帧写入实测。加载器能否在真实客户端里实例化对应入口，也还没有经过游戏内启动验证。
+- 本次构建环境没有启动任何 Minecraft / ReplayMod 客户端，因此没有在真实的 1.12.2 Forge + ReplayMod 2.6.28 或其他客户端里复测跳转、调度锁、截图时间或时间轴标记。加载器能否在真实客户端里实例化对应入口，也还没有经过本轮游戏内启动验证。
 - 截图依赖运行时反射读取帧缓冲。不同版本的 framebuffer / 窗口 API 名称不同，反射失败时 `capture_all_directions` 会返回错误，而不会假装拍到了画面。
 - 1.7.10 和 1.8 已从 ReplayMod 当前 Gradle 构建列表注释掉，但官方下载仍然提供。通用 jar 包含这两个版本的 Forge 入口，并核对了对应 ReplayMod jar 的相机路径 API。
 - 观察者关键帧可以列出，但不能通过本插件更新。
