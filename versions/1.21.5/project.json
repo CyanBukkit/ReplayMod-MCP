@@ -1,0 +1,10 @@
+{
+  "minecraft": "1.21.5",
+  "loader": "fabric",
+  "replaymod": "1.21.5-2.6.28",
+  "group": "1.21.5",
+  "entrypoint": "fabric",
+  "artifact": "replaymod-mcp-1.21.5-fabric.jar",
+  "publicDownload": true,
+  "note": ""
+}

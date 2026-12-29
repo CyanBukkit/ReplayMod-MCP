@@ -1,0 +1,10 @@
+{
+  "minecraft": "1.9.4",
+  "loader": "forge",
+  "replaymod": "1.9.4-2.6.28",
+  "group": "1.9.4",
+  "entrypoint": "forge",
+  "artifact": "replaymod-mcp-1.9.4-forge.jar",
+  "publicDownload": true,
+  "note": ""
+}

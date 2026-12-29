@@ -1,0 +1,10 @@
+{
+  "minecraft": "1.17",
+  "loader": "fabric",
+  "replaymod": "1.17-2.6.12",
+  "group": "1.17",
+  "entrypoint": "fabric",
+  "artifact": "replaymod-mcp-1.17-fabric.jar",
+  "publicDownload": true,
+  "note": "Listed in versions.json; current download page highlights 1.17.1."
+}

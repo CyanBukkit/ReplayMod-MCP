@@ -1,0 +1,15 @@
+[
+  {
+    "modid": "replaymodmcp",
+    "name": "ReplayMod MCP",
+    "description": "Client-side MCP bridge for ReplayMod camera paths.",
+    "version": "1.0.0",
+    "mcversion": "1.10.2",
+    "authorList": [
+      "ReplayMod MCP"
+    ],
+    "dependants": [
+      "replaymod"
+    ]
+  }
+]
